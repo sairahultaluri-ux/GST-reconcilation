@@ -1,8 +1,11 @@
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.api.v1 import (
     auth,
@@ -77,3 +80,30 @@ def health_check():
         "env": app_settings.APP_ENV,
         "database_configured": db_configured,
     }
+
+
+def _mount_frontend_spa() -> None:
+    raw_dir = (app_settings.FRONTEND_DIST_DIR or "").strip()
+    if not raw_dir:
+        return
+    dist_dir = Path(raw_dir).resolve()
+    index_html = dist_dir / "index.html"
+    if not index_html.is_file():
+        return
+
+    assets_dir = dist_dir / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend-assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def serve_spa(full_path: str):
+        if full_path.startswith("api/") or full_path == "api":
+            raise HTTPException(status_code=404, detail="API route not found")
+        if full_path:
+            candidate = (dist_dir / full_path).resolve()
+            if candidate.is_relative_to(dist_dir) and candidate.is_file():
+                return FileResponse(str(candidate))
+        return FileResponse(str(index_html))
+
+
+_mount_frontend_spa()

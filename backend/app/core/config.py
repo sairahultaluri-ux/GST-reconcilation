@@ -30,6 +30,7 @@ class Settings(BaseSettings):
 
     STORAGE_DIR: str = "../storage"
     MAX_UPLOAD_SIZE_MB: int = 25
+    FRONTEND_DIST_DIR: str = ""
 
     CORS_ORIGINS: Union[List[str], str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
