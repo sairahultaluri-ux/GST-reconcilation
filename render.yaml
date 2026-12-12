@@ -1,0 +1,27 @@
+databases:
+  - name: ledgerguard-db
+    databaseName: gst_recon
+    user: ledgerguard
+    plan: free
+
+services:
+  - type: web
+    name: ledgerguard-gst
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: ledgerguard-db
+          property: connectionString
+      - key: SECRET_KEY
+        generateValue: true
+      - key: ENVIRONMENT
+        value: production
+      - key: ACCESS_TOKEN_EXPIRE_MINUTES
+        value: "480"
+      - key: FRONTEND_DIST_DIR
+        value: /app/frontend/dist
+      - key: CORS_ORIGINS
+        value: ""

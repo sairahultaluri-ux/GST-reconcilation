@@ -1,0 +1,74 @@
+{
+  "gstin": "27AABCS8899M1ZB",
+  "fp": "042025",
+  "b2b": [
+    {
+      "ctin": "27AAACS1111A1ZA",
+      "inv": [
+        {
+          "inum": "S/25-26/001",
+          "idt": "05-04-2025",
+          "pos": "27",
+          "rchrg": "N",
+          "itms": [
+            {
+              "itm_det": {
+                "txval": 200000,
+                "iamt": 0,
+                "camt": 18000,
+                "samt": 18000,
+                "csamt": 0
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "b2cs": [
+    {
+      "pos": "27",
+      "txval": 50000,
+      "iamt": 0,
+      "camt": 4500,
+      "samt": 4500,
+      "csamt": 0
+    }
+  ],
+  "b2ba": [
+    {
+      "ctin": "27AAACS1111A1ZA",
+      "inv": [
+        {
+          "inum": "S/24-25/900",
+          "idt": "15-03-2025",
+          "oinum": "S/24-25/900",
+          "oidt": "15-03-2025",
+          "orig_period": "032025",
+          "pos": "27",
+          "rchrg": "N",
+          "itms": [
+            {
+              "itm_det": {
+                "txval": 10000,
+                "iamt": 0,
+                "camt": 900,
+                "samt": 900,
+                "csamt": 0
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "nil": {
+    "inv": [
+      {
+        "nil_amt": 15000,
+        "expt_amt": 5000,
+        "ngsup_amt": 2000
+      }
+    ]
+  }
+}

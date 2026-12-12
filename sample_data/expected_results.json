@@ -1,0 +1,26 @@
+{
+  "description": "Expected results for sample_data GST reconciliation test suite (FY 2025-26, Period 042025)",
+  "gstr1_vs_3b": {
+    "OUTWARD_ZERO_RATED": {
+      "status": "MATCHED",
+      "diff_taxable": "0.00"
+    },
+    "OUTWARD_TAXABLE": {
+      "status": "MISMATCHED",
+      "diff_taxable": "3000.00"
+    },
+    "INWARD_RCM": {
+      "status": "INFO_ONLY"
+    }
+  },
+  "gstr2b_vs_pr": {
+    "exact": ["S1/001", "CN/S1/01"],
+    "tolerance_match": ["S1/002"],
+    "value_mismatch": ["S1/003"],
+    "tax_mismatch": ["S2/004", "S1/005", "S1/006", "S1/007"],
+    "probable": ["S2/PROB-999"],
+    "duplicate": ["S1/DUP2B"],
+    "missing_in_books": ["S3/ONLY2B"],
+    "missing_in_2b": ["S3/ONLYPR"]
+  }
+}

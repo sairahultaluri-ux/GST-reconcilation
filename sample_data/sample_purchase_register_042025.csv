@@ -1,0 +1,4 @@
+voucher_number,doc_type,supplier_gstin,supplier_name,invoice_number,invoice_date,payment_status,taxable_value,igst,cgst,sgst,cess
+PV-101,INV,27AAACS1111A1ZA,Bharat Alloys,BA001,05-04-2025,PAID,50000,0,4500,4500,0
+PV-102,INV,29BBBCS2222B1ZU,Delta Tech,DT-200,10-04-2025,UNPAID,31000,5580,0,0,0
+PV-103,INV,27AAACS1111A1ZA,Bharat Alloys,BA/999,22-04-2025,UNPAID,8000,0,720,720,0
