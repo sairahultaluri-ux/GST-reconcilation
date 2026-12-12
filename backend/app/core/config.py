@@ -1,3 +1,4 @@
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import List, Union
@@ -32,6 +33,21 @@ class Settings(BaseSettings):
 
     CORS_ORIGINS: Union[List[str], str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
+    @field_validator("DATABASE_URL", mode="before")
+    @classmethod
+    def normalize_database_url(cls, v):
+        if not isinstance(v, str):
+            return v
+        url = v.strip()
+        if url.startswith("postgres://"):
+            url = "postgresql+psycopg://" + url[len("postgres://"):]
+        elif url.startswith("postgresql://"):
+            url = "postgresql+psycopg://" + url[len("postgresql://"):]
+        if "supabase.com" in url and "sslmode=" not in url:
+            sep = "&" if "?" in url else "?"
+            url = f"{url}{sep}sslmode=require"
+        return url
+
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
     def parse_cors(cls, v):
@@ -41,9 +57,12 @@ class Settings(BaseSettings):
 
     @property
     def storage_path(self) -> Path:
-        p = Path(self.STORAGE_DIR)
-        if not p.is_absolute():
-            p = (Path(__file__).resolve().parents[2] / p).resolve()
+        if os.getenv("VERCEL") and self.STORAGE_DIR == "../storage":
+            p = Path("/tmp/gst_storage")
+        else:
+            p = Path(self.STORAGE_DIR)
+            if not p.is_absolute():
+                p = (_BACKEND_ROOT / p).resolve()
         p.mkdir(parents=True, exist_ok=True)
         return p
 

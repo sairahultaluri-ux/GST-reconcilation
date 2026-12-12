@@ -1,3 +1,4 @@
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -48,6 +49,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=app_settings.CORS_ORIGINS,
+    allow_origin_regex=r"https://.*\.vercel\.app" if os.getenv("VERCEL") else None,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -66,5 +68,12 @@ app.include_router(settings_router.router, prefix=API_PREFIX)
 
 
 @app.get("/health", tags=["Health"])
+@app.get("/api/health", tags=["Health"])
 def health_check():
-    return {"status": "ok", "app": app_settings.APP_NAME, "env": app_settings.APP_ENV}
+    db_configured = "localhost:5432/gst_reconciliation" not in app_settings.DATABASE_URL
+    return {
+        "status": "ok",
+        "app": app_settings.APP_NAME,
+        "env": app_settings.APP_ENV,
+        "database_configured": db_configured,
+    }

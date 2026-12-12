@@ -1,3 +1,4 @@
+import os
 from typing import Generator
 
 from sqlalchemy import create_engine
@@ -13,9 +14,14 @@ if settings.DATABASE_URL.startswith("sqlite"):
 elif settings.DATABASE_URL.startswith("postgresql"):
     # Disable psycopg3 automatic prepared statements for Supabase PgBouncer pooler (port 6543)
     engine_kwargs["connect_args"] = {"prepare_threshold": None}
-    engine_kwargs["pool_size"] = 5
-    engine_kwargs["max_overflow"] = 10
-    engine_kwargs["pool_recycle"] = 300
+    if os.getenv("VERCEL"):
+        engine_kwargs["pool_size"] = 2
+        engine_kwargs["max_overflow"] = 3
+        engine_kwargs["pool_recycle"] = 180
+    else:
+        engine_kwargs["pool_size"] = 5
+        engine_kwargs["max_overflow"] = 10
+        engine_kwargs["pool_recycle"] = 300
 
 engine = create_engine(settings.DATABASE_URL, **engine_kwargs)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
