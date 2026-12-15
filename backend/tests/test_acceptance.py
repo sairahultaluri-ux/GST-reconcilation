@@ -485,3 +485,124 @@ def test_purchase_register_excel_native_dates_json_safe(client, db_session):
     # Verify PostgreSQL/psycopg strict JSON serialization succeeds without TypeError or NaN
     dumped = json.dumps(raw.raw_json, allow_nan=False)
     assert "2025-04-15T10:30:00" in dumped
+
+
+def test_tally_purchase_register_with_banner_and_multisheet(client):
+    my_gstin = gstin("36AAACN2184K1Z")
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Tally Tester",
+            "email": "tally@firm.in",
+            "password": "Password@123",
+            "legal_name": "Shivtara Grain Milling Pvt Ltd",
+            "gstin": my_gstin,
+            "default_fy": "2026-27",
+        },
+    )
+    assert reg.status_code == 201
+    hdr = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    cid = client.get("/api/v1/clients", headers=hdr).json()[0]["id"]
+    gid = client.get("/api/v1/clients", headers=hdr).json()[0]["gstins"][0]["id"]
+
+    wb = openpyxl.Workbook()
+    ws_p = wb.active
+    ws_p.title = "Purchase"
+    # Tally banner rows (rows 1..9)
+    ws_p.append(["Shivtara Grain Milling Pvt Ltd"])
+    ws_p.append(["64 Phase IV, IDA Patancheru"])
+    ws_p.append(["GST - " + my_gstin])
+    ws_p.append(["Purchase Register"])
+    ws_p.append(["1-Apr-26 to 30-Sep-26"])
+    # Real Tally header on row 6 (with duplicate LED HSN/GST % columns)
+    ws_p.append([
+        "Date", "Particulars", "Supplier", "Voucher Type", "Voucher No.",
+        "Supplier Invoice No.", "Supplier Invoice Date", "GSTIN/UIN",
+        "Value", "Gross Total", "LED HSN", "GST %",
+        "Input Tax Credit CGST", "LED HSN", "GST %",
+        "Input Tax Credit SGST", "Input Tax Credit IGST - Eligible",
+    ])
+    ws_p.append([
+        datetime(2026, 4, 1), "MILL SUPPLIER", "MILL SUPPLIER", "Wheat Purchase", "HYD-P/26-27/1",
+        "24/26-27", datetime(2026, 4, 1), gstin("36ABIPM9119K1Z"),
+        393834, "459683.00 Cr", None, None,
+        "35090.65 Dr", None, None,
+        "35090.65 Dr", None,
+    ])
+    ws_p.append([
+        datetime(2026, 5, 10), "INTERSTATE CO", "INTERSTATE CO", "Product Purchase", "HYD-P/26-27/2",
+        160, None, gstin("27AQGPK8580K1Z"),
+        10000, "11800.00 Cr", None, None,
+        None, None, None,
+        None, "1800.00 Dr",
+    ])
+    # Blank invoice / summary row should be skipped gracefully
+    ws_p.append([None, "Grand Total", None, None, None, None, None, None, 403834, None])
+
+    # Secondary Copy-P sheet should be skipped once primary Purchase is parsed
+    ws_cp = wb.create_sheet("Copy-P")
+    ws_cp.append(["Shivtara Grain Milling Pvt Ltd"])
+    ws_cp.append(["Date", "Supplier", "Supplier Invoice No.", "GSTIN/UIN", "Value"])
+    ws_cp.append([datetime(2026, 4, 1), "MILL SUPPLIER", "24/26-27", gstin("36ABIPM9119K1Z"), 393834])
+
+    # Embedded GSTR-2B sheet should be skipped in Purchase Register upload
+    ws_2b = wb.create_sheet("B2B")
+    ws_2b.append(["Goods and Services Tax  - GSTR-2B"])
+    ws_2b.append(["GSTIN of supplier", "Trade/Legal name", "Invoice number", "Taxable Value (₹)"])
+    ws_2b.append([gstin("36ABIPM9119K1Z"), "MILL SUPPLIER", "24/26-27", 393834])
+
+    # Scratch sheet without required headers should not fail the upload
+    ws_s5 = wb.create_sheet("Sheet5")
+    ws_s5.append(["24/26-27"])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    up = client.post(
+        "/api/v1/uploads",
+        headers=hdr,
+        data={"client_id": cid, "gstin_id": gid, "return_type": "PURCHASE_REGISTER", "tax_period": "042026"},
+        files={"file": ("Purchase Register apr-sep.xlsx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert up.status_code == 200, up.text
+    res = up.json()[0]
+    assert res["status"] == "PARSED", res
+    assert res["row_count"] == 2  # Only primary Purchase rows, not Copy-P or B2B
+
+    # Reconcile against matching GSTR-2B to confirm numeric inv '160' & '35090.65 Dr' CGST/SGST matched
+    r2b = {
+        "data": {
+            "gstin": my_gstin,
+            "rtnprd": "042026",
+            "docdata": {
+                "b2b": [
+                    {
+                        "ctin": gstin("36ABIPM9119K1Z"),
+                        "trdnm": "MILL SUPPLIER",
+                        "inv": [{"inum": "24/26-27", "dt": "01-04-2026", "txval": 393834, "igst": 0, "cgst": 35090.65, "sgst": 35090.65, "cess": 0, "itcavl": "Y"}],
+                    },
+                    {
+                        "ctin": gstin("27AQGPK8580K1Z"),
+                        "trdnm": "INTERSTATE CO",
+                        "inv": [{"inum": "160", "dt": "10-05-2026", "txval": 10000, "igst": 1800, "cgst": 0, "sgst": 0, "cess": 0, "itcavl": "Y"}],
+                    },
+                ]
+            },
+        }
+    }
+    up2b = client.post(
+        "/api/v1/uploads",
+        headers=hdr,
+        data={"client_id": cid, "gstin_id": gid, "return_type": "GSTR2B", "tax_period": "042026"},
+        files={"file": ("gstr2b_042026.json", json.dumps(r2b).encode(), "application/json")},
+    )
+    assert up2b.status_code == 200 and up2b.json()[0]["status"] == "PARSED"
+
+    run = client.post(
+        "/api/v1/reconciliation/runs",
+        headers=hdr,
+        json={"client_id": cid, "gstin_id": gid, "tax_period": "042026", "run_type": "GSTR2B_VS_PR"},
+    )
+    assert run.status_code == 200, run.text
+    m2b = client.get(f"/api/v1/reconciliation/runs/{run.json()['id']}/gstr2b-vs-pr", headers=hdr).json()
+    assert all(x["match_status"] == "EXACT" for x in m2b["items"]), m2b["items"]

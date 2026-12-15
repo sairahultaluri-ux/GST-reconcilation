@@ -84,21 +84,45 @@ DEFAULT_RULE_CONFIG = {
 }
 
 DEFAULT_PR_COLUMN_MAP = {
-    "supplier_gstin": ["supplier_gstin", "gstin", "vendor_gstin", "gstin_of_supplier", "party_gstin"],
-    "supplier_name": ["supplier_name", "vendor_name", "party_name", "legal_name", "trade_name"],
-    "invoice_number": ["invoice_number", "invoice_no", "inv_no", "bill_no", "document_no", "doc_no"],
-    "invoice_date": ["invoice_date", "inv_date", "bill_date", "document_date", "doc_date"],
+    "supplier_gstin": [
+        "supplier_gstin", "gstin", "gstin_uin", "vendor_gstin",
+        "gstin_of_supplier", "party_gstin", "supplier_gstin_uin", "gstin_no",
+    ],
+    "supplier_name": [
+        "supplier_name", "vendor_name", "party_name", "legal_name",
+        "trade_name", "trade_legal_name", "supplier", "particulars", "party",
+    ],
+    "invoice_number": [
+        "invoice_number", "invoice_no", "supplier_invoice_no", "supplier_inv_no",
+        "inv_no", "bill_no", "supplier_bill_no", "document_no", "doc_no",
+    ],
+    "invoice_date": [
+        "invoice_date", "supplier_invoice_date", "supplier_inv_date",
+        "inv_date", "bill_date", "document_date", "doc_date", "date",
+    ],
     "voucher_no": ["voucher_no", "voucher_number", "vch_no"],
-    "doc_type": ["doc_type", "document_type", "type", "invoice_type"],
+    "doc_type": ["doc_type", "document_type", "voucher_type", "vch_type", "type", "invoice_type"],
     "supply_category": ["supply_category", "category", "itc_type", "nature_of_supply"],
     "itc_eligibility_books": ["itc_eligibility_books", "itc_eligibility", "eligibility", "itc_status"],
     "payment_status": ["payment_status", "paid_status", "settlement_status"],
     "payment_due_date": ["payment_due_date", "due_date"],
-    "taxable_value": ["taxable_value", "taxable_amt", "taxable_amount", "base_amount", "assessable_value"],
-    "igst": ["igst", "igst_amount", "integrated_tax"],
-    "cgst": ["cgst", "cgst_amount", "central_tax"],
-    "sgst": ["sgst", "sgst_amount", "state_tax", "utgst"],
-    "cess": ["cess", "cess_amount"],
+    "taxable_value": [
+        "taxable_value", "taxable_amt", "taxable_amount", "base_amount",
+        "assessable_value", "value", "taxable_val", "basic_value",
+    ],
+    "igst": [
+        "igst", "igst_amount", "integrated_tax", "input_tax_credit_igst_eligible",
+        "input_tax_credit_igst", "input_igst", "igst_input",
+    ],
+    "cgst": [
+        "cgst", "cgst_amount", "central_tax", "input_tax_credit_cgst_eligible",
+        "input_tax_credit_cgst", "input_cgst", "cgst_input",
+    ],
+    "sgst": [
+        "sgst", "sgst_amount", "state_tax", "utgst", "state_ut_tax",
+        "input_tax_credit_sgst_eligible", "input_tax_credit_sgst", "input_sgst", "sgst_input",
+    ],
+    "cess": ["cess", "cess_amount", "input_tax_credit_cess"],
     "is_rcm": ["is_rcm", "reverse_charge", "rcm"],
 }
 

@@ -1,3 +1,4 @@
+import re
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_EVEN, ROUND_HALF_UP, ROUND_UP
 from typing import Any
 
@@ -29,6 +30,8 @@ def to_decimal(value: Any, default: Decimal = ZERO) -> Decimal:
         return Decimal(str(value))
     try:
         cleaned = str(value).strip().replace(",", "")
+        # Handle Tally Debit/Credit suffixes like '35090.65 Dr' or '459683.00 Cr'
+        cleaned = re.sub(r"\s+(dr|cr)$", "", cleaned, flags=re.IGNORECASE).strip()
         if cleaned in ("", "-", "NA", "N/A", "null", "None", "nan", "NaN"):
             return default
         return Decimal(cleaned)

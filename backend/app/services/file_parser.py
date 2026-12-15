@@ -1,6 +1,7 @@
 import io
 import json
 import math
+import re
 import zipfile
 from datetime import date, datetime, time as dt_time
 from decimal import Decimal
@@ -34,7 +35,59 @@ from app.services.rule_engine import DEFAULT_PR_COLUMN_MAP
 
 
 def _clean_col(col: Any) -> str:
-    return str(col).strip().lower().replace(" ", "_").replace("-", "_").replace(".", "")
+    return re.sub(r"[^a-z0-9]+", "_", str(col).strip().lower()).strip("_")
+
+
+def _clean_invoice_str(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if math.isnan(value) or math.isinf(value):
+            return ""
+        return str(int(value)) if value.is_integer() else str(value)
+    s = _clean_cell_str(value)
+    return s or ""
+
+
+_HEADER_DETECT_TOKENS = {
+    "invoice_number", "invoice_no", "supplier_invoice_no", "supplier_inv_no", "inv_no", "bill_no",
+    "gstin", "gstin_uin", "supplier_gstin", "gstin_of_supplier", "counterparty_gstin",
+    "taxable_value", "taxable_amt", "taxable_amount", "assessable_value", "value",
+    "igst", "cgst", "sgst", "cess", "integrated_tax", "central_tax", "state_tax",
+    "input_tax_credit_cgst", "input_tax_credit_sgst", "input_tax_credit_igst_eligible",
+    "invoice_date", "supplier_invoice_date", "date", "voucher_no", "voucher_type",
+    "particulars", "supplier", "supplier_name", "table_code",
+}
+
+
+def _dedup_headers(raw_row: tuple | list) -> List[str]:
+    counts: Dict[str, int] = {}
+    out: List[str] = []
+    for idx, cell in enumerate(raw_row):
+        txt = _clean_cell_str(cell)
+        base = txt if txt else f"col_{idx}"
+        n = counts.get(base, 0) + 1
+        counts[base] = n
+        out.append(base if n == 1 else f"{base}__{n}")
+    return out
+
+
+def _find_header_row_index(rows: List[tuple]) -> int:
+    best_idx = 0
+    best_score = 0
+    for idx, row in enumerate(rows[:25]):
+        cleaned = [_clean_col(c) for c in row if _clean_cell_str(c) is not None]
+        if len(cleaned) < 3:
+            continue
+        score = sum(1 for tok in cleaned if tok in _HEADER_DETECT_TOKENS)
+        if score > best_score:
+            best_score = score
+            best_idx = idx
+    return best_idx if best_score >= 2 else 0
 
 
 def _clean_cell_str(value: Any) -> Optional[str]:
@@ -173,6 +226,8 @@ def _validate_portal_header(
 def _read_tabular(content: bytes, file_format: str) -> List[Tuple[str, pd.DataFrame]]:
     if file_format == "CSV":
         df = pd.read_csv(io.BytesIO(content), dtype=str, keep_default_na=False)
+        df.attrs["header_row_num"] = 1
+        df.attrs["banner_text"] = ""
         return [("CSV", df)]
     wb = openpyxl.load_workbook(io.BytesIO(content), data_only=True)
     sheets: List[Tuple[str, pd.DataFrame]] = []
@@ -181,11 +236,20 @@ def _read_tabular(content: bytes, file_format: str) -> List[Tuple[str, pd.DataFr
         rows = list(ws.iter_rows(values_only=True))
         if not rows:
             continue
-        headers = [str(h).strip() if h is not None else f"col_{idx}" for idx, h in enumerate(rows[0])]
-        data_rows = rows[1:]
+        header_idx = _find_header_row_index(rows)
+        banner_parts = [
+            txt
+            for r in rows[: max(header_idx, 1)]
+            for cell in r
+            if (txt := _clean_cell_str(cell))
+        ]
+        headers = _dedup_headers(rows[header_idx])
+        data_rows = rows[header_idx + 1 :]
         df = pd.DataFrame(data_rows, columns=headers)
         df = df.dropna(how="all")
         if not df.empty:
+            df.attrs["header_row_num"] = header_idx + 1
+            df.attrs["banner_text"] = " ".join(banner_parts[:20]).lower()
             sheets.append((sheet_name, df))
     return sheets
 
@@ -729,8 +793,17 @@ def _parse_purchase_tabular(
 
     seen_keys = set()
     total_count = 0
+    missing_col_notes: List[str] = []
 
     for sheet_name, df in sheets:
+        banner = str(df.attrs.get("banner_text", "") or "").lower()
+        if any(tag in banner for tag in ("gstr-2b", "gstr-1", "gstr-3b", "goods and services tax")):
+            logs.append(f"Skipped sheet '{sheet_name}' (detected GST portal return layout inside Purchase Register workbook).")
+            continue
+        if sheet_name.strip().lower().startswith("copy") and total_count > 0:
+            logs.append(f"Skipped secondary copy sheet '{sheet_name}' after parsing primary Purchase Register sheet.")
+            continue
+
         db.add(
             RawFilePayload(
                 uploaded_file_id=upload.id,
@@ -741,17 +814,23 @@ def _parse_purchase_tabular(
         )
         resolved = _resolve_columns(df, col_map)
         if "invoice_number" not in resolved or "taxable_value" not in resolved:
-            errors.append(
+            msg = (
                 f"Sheet '{sheet_name}' missing required mapped columns (invoice_number, taxable_value). "
-                f"Found columns: {list(df.columns)}"
+                f"Found columns: {list(df.columns)[:25]}"
             )
+            missing_col_notes.append(msg)
+            logs.append(msg)
             continue
 
+        header_row_num = int(df.attrs.get("header_row_num", 1))
+        fallback_date_col = resolved.get("invoice_date") or _resolve_columns(df, {"date": ["date", "voucher_date"]}).get("date")
+        skipped_blank_inv = 0
+
         for idx, row in df.iterrows():
-            row_num = int(idx) + 2  # Excel 1-indexed + header row
-            inv_no = str(row.get(resolved["invoice_number"], "")).strip()
-            if not inv_no or inv_no.lower() in ("nan", "none"):
-                errors.append(f"Sheet '{sheet_name}' row {row_num}: blank invoice_number skipped.")
+            row_num = header_row_num + 1 + int(idx)
+            inv_no = _clean_invoice_str(row.get(resolved["invoice_number"]))
+            if not inv_no:
+                skipped_blank_inv += 1
                 continue
 
             sgstin = normalize_gstin(row.get(resolved.get("supplier_gstin", ""))) if "supplier_gstin" in resolved else None
@@ -793,6 +872,10 @@ def _parse_purchase_tabular(
             rcm_raw = str(row.get(resolved["is_rcm"], "N")).strip().upper() if "is_rcm" in resolved else "N"
             is_rcm = rcm_raw in ("Y", "YES", "TRUE", "1")
 
+            inv_date_val = parse_date(row.get(resolved["invoice_date"])) if "invoice_date" in resolved else None
+            if inv_date_val is None and fallback_date_col:
+                inv_date_val = parse_date(row.get(fallback_date_col))
+
             db.add(
                 NormalizedPurchaseRecord(
                     uploaded_file_id=upload.id,
@@ -803,7 +886,7 @@ def _parse_purchase_tabular(
                     supplier_name=_clean_cell_str(row.get(resolved["supplier_name"])) if "supplier_name" in resolved else None,
                     invoice_number=inv_no,
                     invoice_number_norm=inv_norm,
-                    invoice_date=parse_date(row.get(resolved["invoice_date"])) if "invoice_date" in resolved else None,
+                    invoice_date=inv_date_val,
                     voucher_no=_clean_cell_str(row.get(resolved["voucher_no"])) if "voucher_no" in resolved else None,
                     doc_type=doc_type,
                     supply_category=normalize_supply_category(row.get(resolved["supply_category"])) if "supply_category" in resolved else "INPUT",
@@ -821,6 +904,14 @@ def _parse_purchase_tabular(
                 )
             )
             total_count += 1
+
+        if skipped_blank_inv:
+            logs.append(f"Sheet '{sheet_name}': skipped {skipped_blank_inv} row(s) with blank invoice_number (summary/non-invoice rows).")
+
+    if total_count == 0 and missing_col_notes:
+        errors.extend(missing_col_notes)
+    elif total_count == 0 and not errors:
+        errors.append("No valid Purchase Register invoice rows were found in uploaded workbook.")
 
     logs.append(f"Parsed {total_count} normalized Purchase Register rows across {len(sheets)} sheet(s).")
     return total_count
