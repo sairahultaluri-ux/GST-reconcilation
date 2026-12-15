@@ -199,10 +199,14 @@ def _validate_portal_header(
     expected_period: str,
     errors: List[str],
     logs: List[str],
-) -> None:
+    allowed_periods: Optional[List[str]] = None,
+) -> str:
     root = payload.get("data", payload) if isinstance(payload, dict) else {}
     file_gstin = normalize_gstin(root.get("gstin") or payload.get("gstin"))
-    file_fp = str(root.get("fp") or root.get("rtnprd") or payload.get("fp") or payload.get("rtnprd") or "").strip()
+    file_fp = str(
+        root.get("fp") or root.get("rtnprd") or root.get("ret_period")
+        or payload.get("fp") or payload.get("rtnprd") or payload.get("ret_period") or ""
+    ).strip()
 
     if file_gstin:
         if file_gstin != expected_gstin:
@@ -214,13 +218,17 @@ def _validate_portal_header(
     else:
         logs.append("Portal GSTIN header absent in JSON; attributed to selected GSTIN after structural check.")
 
+    valid_periods = set(allowed_periods or [expected_period])
     if file_fp:
-        if file_fp != expected_period:
+        if file_fp not in valid_periods:
+            expected_label = expected_period if len(valid_periods) == 1 else ", ".join(allowed_periods or [expected_period])
             errors.append(
-                f"Tax period mismatch: file period is '{file_fp}', selected tax period is '{expected_period}'."
+                f"Tax period mismatch: file period is '{file_fp}', selected tax period is '{expected_label}'."
             )
         else:
             logs.append(f"Validated tax period header: {file_fp}")
+            return file_fp
+    return expected_period
 
 
 def _read_tabular(content: bytes, file_format: str) -> List[Tuple[str, pd.DataFrame]]:
@@ -1122,6 +1130,123 @@ def _infer_return_type_from_name_or_json(filename: str, content: bytes, fallback
     return fallback
 
 
+def _split_multi_period_purchase(
+    db: Session,
+    *,
+    primary_upload: UploadedFile,
+    periods: List[str],
+    logs: List[str],
+) -> List[UploadedFile]:
+    """Bucket parsed Purchase Register rows by invoice_date month across selected periods."""
+    records = (
+        db.query(NormalizedPurchaseRecord)
+        .filter(NormalizedPurchaseRecord.uploaded_file_id == primary_upload.id)
+        .all()
+    )
+    if not records:
+        return [primary_upload]
+
+    period_set = set(periods)
+    buckets: Dict[str, List[NormalizedPurchaseRecord]] = {p: [] for p in periods}
+    outside_count = 0
+    for rec in records:
+        if rec.invoice_date:
+            inv_p = f"{rec.invoice_date.month:02d}{rec.invoice_date.year}"
+            if inv_p in period_set:
+                buckets[inv_p].append(rec)
+                continue
+        outside_count += 1
+        buckets[periods[0]].append(rec)
+
+    non_empty = [p for p in periods if buckets[p]]
+    if not non_empty:
+        return [primary_upload]
+
+    if outside_count:
+        logs.append(
+            f"Attributed {outside_count} row(s) without an in-range invoice_date to opening period {periods[0]}."
+        )
+
+    summary_parts = [f"{p}: {len(buckets[p])} rows" for p in non_empty]
+    logs.append(f"Distributed across {len(non_empty)} period(s): {', '.join(summary_parts)}.")
+
+    first_p = non_empty[0]
+    primary_upload.tax_period = first_p
+    primary_upload.financial_year = period_to_fy(first_p)
+    primary_upload.row_count = len(buckets[first_p])
+    for rec in buckets[first_p]:
+        rec.tax_period = first_p
+
+    out_files: List[UploadedFile] = [primary_upload]
+    for p in non_empty[1:]:
+        p_recs = buckets[p]
+        dup = _check_duplicate_upload(
+            db,
+            primary_upload.client_id,
+            primary_upload.gstin_id,
+            primary_upload.return_type,
+            p,
+            primary_upload.sha256_hash,
+        )
+        if dup:
+            for rec in p_recs:
+                db.delete(rec)
+            dup_uf = UploadedFile(
+                client_id=primary_upload.client_id,
+                gstin_id=primary_upload.gstin_id,
+                return_type=primary_upload.return_type,
+                financial_year=period_to_fy(p),
+                tax_period=p,
+                original_filename=primary_upload.original_filename,
+                file_format=primary_upload.file_format,
+                file_size_bytes=primary_upload.file_size_bytes,
+                sha256_hash=primary_upload.sha256_hash,
+                stored_path=primary_upload.stored_path,
+                status="DUPLICATE",
+                is_duplicate_of_id=dup.id,
+                parent_zip_file_id=primary_upload.parent_zip_file_id,
+                row_count=0,
+                validation_errors_json=[f"Duplicate upload detected for period {p} (matches file ID #{dup.id})."],
+                processing_logs_json=["Skipped normalization for this period to preserve idempotency."],
+                uploaded_by=primary_upload.uploaded_by,
+            )
+            db.add(dup_uf)
+            db.flush()
+            out_files.append(dup_uf)
+            continue
+
+        uf_p = UploadedFile(
+            client_id=primary_upload.client_id,
+            gstin_id=primary_upload.gstin_id,
+            return_type=primary_upload.return_type,
+            financial_year=period_to_fy(p),
+            tax_period=p,
+            original_filename=primary_upload.original_filename,
+            file_format=primary_upload.file_format,
+            file_size_bytes=primary_upload.file_size_bytes,
+            sha256_hash=primary_upload.sha256_hash,
+            stored_path=primary_upload.stored_path,
+            status="PARSED",
+            parent_zip_file_id=primary_upload.parent_zip_file_id,
+            row_count=len(p_recs),
+            validation_errors_json=list(primary_upload.validation_errors_json or []),
+            processing_logs_json=[
+                f"Split from multi-period upload #{primary_upload.id} ({primary_upload.original_filename}) for period {p} ({len(p_recs)} rows)."
+            ],
+            uploaded_by=primary_upload.uploaded_by,
+        )
+        db.add(uf_p)
+        db.flush()
+        for rec in p_recs:
+            rec.uploaded_file_id = uf_p.id
+            rec.tax_period = p
+        out_files.append(uf_p)
+
+    primary_upload.processing_logs_json = list(logs)
+    db.flush()
+    return out_files
+
+
 def process_upload(
     db: Session,
     *,
@@ -1133,14 +1258,21 @@ def process_upload(
     uploaded_by: int,
     mapping_profile_id: Optional[int] = None,
     parent_zip_file_id: Optional[int] = None,
+    target_periods: Optional[List[str]] = None,
 ) -> List[UploadedFile]:
     """
     Validate, securely store, check duplicates, and parse an uploaded GST file or ZIP archive.
-    Returns list of created UploadedFile records (1 for single file, >=1 for ZIP).
+    Supports single MMYYYY tax_period or multiple target_periods (e.g., Apr-Sep consolidated books or multi-month ZIP).
+    Returns list of created UploadedFile records.
     """
-    ok_p, err_p = validate_tax_period(tax_period)
-    if not ok_p:
-        raise ValueError(err_p)
+    periods = list(dict.fromkeys(p.strip() for p in (target_periods or [tax_period]) if p and p.strip()))
+    if not periods:
+        periods = [tax_period]
+    for p in periods:
+        ok_p, err_p = validate_tax_period(p)
+        if not ok_p:
+            raise ValueError(err_p)
+    tax_period = periods[0]
     fy = period_to_fy(tax_period)
 
     stored_path, sha, file_format = save_client_file(
@@ -1154,7 +1286,7 @@ def process_upload(
     existing_dup = _check_duplicate_upload(
         db, client_gstin.client_id, client_gstin.id, return_type, tax_period, sha
     )
-    if existing_dup and file_format != "ZIP":
+    if existing_dup and file_format != "ZIP" and len(periods) == 1:
         dup_rec = UploadedFile(
             client_id=client_gstin.client_id,
             gstin_id=client_gstin.id,
@@ -1231,6 +1363,7 @@ def process_upload(
                         uploaded_by=uploaded_by,
                         mapping_profile_id=mapping_profile_id,
                         parent_zip_file_id=zip_rec.id,
+                        target_periods=periods,
                     )
                     created_files.extend(sub_files)
                     zip_logs.append(f"Extracted and processed '{member_name}' as {inferred_rt}.")
@@ -1281,9 +1414,26 @@ def process_upload(
             if not isinstance(payload, dict):
                 raise ValueError("Expected top-level JSON object for GST portal return.")
 
-            _validate_portal_header(payload, client_gstin.gstin, tax_period, errors, logs)
-            if errors:
-                upload.status = "FAILED"
+            detected_period = _validate_portal_header(
+                payload, client_gstin.gstin, tax_period, errors, logs, allowed_periods=periods
+            )
+            if not errors and detected_period != upload.tax_period:
+                upload.tax_period = detected_period
+                upload.financial_year = period_to_fy(detected_period)
+            if not errors:
+                dup_for_detected = _check_duplicate_upload(
+                    db, client_gstin.client_id, client_gstin.id, return_type, upload.tax_period, sha
+                )
+                if dup_for_detected and dup_for_detected.id != upload.id:
+                    upload.status = "DUPLICATE"
+                    upload.is_duplicate_of_id = dup_for_detected.id
+                    errors.append(f"Duplicate upload detected (matches file ID #{dup_for_detected.id}).")
+                    logs.append("Skipped normalization to preserve idempotency.")
+            if errors or upload.status == "DUPLICATE":
+                if not errors and upload.status != "DUPLICATE":
+                    upload.status = "FAILED"
+                elif errors and upload.status != "DUPLICATE":
+                    upload.status = "FAILED"
             elif return_type == "GSTR1":
                 row_count = _parse_gstr1_json(db, upload, payload, logs)
             elif return_type == "GSTR3B":
@@ -1323,4 +1473,13 @@ def process_upload(
     upload.validation_errors_json = errors
     upload.processing_logs_json = logs
     db.flush()
+
+    if len(periods) > 1 and return_type == "PURCHASE_REGISTER" and upload.status == "PARSED" and row_count > 0:
+        return _split_multi_period_purchase(
+            db,
+            primary_upload=upload,
+            periods=periods,
+            logs=logs,
+        )
+
     return [upload]

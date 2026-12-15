@@ -161,6 +161,16 @@ class RunTriggerRequest(BaseModel):
     itc_params: Optional[Dict[str, Any]] = None
 
 
+class BatchRunTriggerRequest(BaseModel):
+    client_id: int
+    gstin_id: int
+    tax_periods: List[str] = Field(min_length=1)
+    financial_year: Optional[str] = None
+    run_type: str = Field(default="FULL", pattern="^(FULL|GSTR1_VS_3B|GSTR2B_VS_PR|ITC|GSTR9)$")
+    tolerance_overrides: Optional[ToleranceOverride] = None
+    itc_params: Optional[Dict[str, Any]] = None
+
+
 class ReconciliationRunOut(OrmBase):
     id: int
     client_id: int

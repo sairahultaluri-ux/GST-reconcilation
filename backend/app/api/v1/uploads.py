@@ -30,7 +30,11 @@ def list_uploads(
     if gstin_id:
         q = q.filter(UploadedFile.gstin_id == gstin_id)
     if tax_period:
-        q = q.filter(UploadedFile.tax_period == tax_period)
+        periods = [p.strip() for p in tax_period.split(",") if p.strip()]
+        if len(periods) == 1:
+            q = q.filter(UploadedFile.tax_period == periods[0])
+        elif periods:
+            q = q.filter(UploadedFile.tax_period.in_(periods))
     if return_type:
         q = q.filter(UploadedFile.return_type == return_type)
     return q.order_by(UploadedFile.created_at.desc(), UploadedFile.id.desc()).all()
@@ -41,7 +45,8 @@ async def upload_gst_file(
     client_id: int = Form(...),
     gstin_id: int = Form(...),
     return_type: str = Form(...),  # GSTR1 | GSTR3B | GSTR2B | PURCHASE_REGISTER
-    tax_period: str = Form(...),   # MMYYYY
+    tax_period: str = Form(...),   # MMYYYY (or primary month when tax_periods is set)
+    tax_periods: Optional[str] = Form(None),  # optional comma-separated MMYYYY list
     mapping_profile_id: Optional[int] = Form(None),
     file: UploadFile = File(...),
     current_user: User = Depends(require_roles("admin", "preparer")),
@@ -58,16 +63,20 @@ async def upload_gst_file(
     if not content:
         raise HTTPException(status_code=400, detail="Uploaded file is empty")
 
+    raw_periods = tax_periods if tax_periods and tax_periods.strip() else tax_period
+    parsed_periods = [p.strip() for p in raw_periods.split(",") if p.strip()]
+
     try:
         created = process_upload(
             db,
             client_gstin=gstin_obj,
             return_type=return_type,
-            tax_period=tax_period.strip(),
+            tax_period=parsed_periods[0] if parsed_periods else tax_period.strip(),
             original_filename=file.filename or "upload",
             content=content,
             uploaded_by=current_user.id,
             mapping_profile_id=mapping_profile_id,
+            target_periods=parsed_periods or None,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

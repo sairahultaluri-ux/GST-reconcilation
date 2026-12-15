@@ -3,10 +3,10 @@ import { Link } from "react-router-dom";
 import { CheckCheck, PlayCircle } from "lucide-react";
 import { apiRequest } from "../api/client";
 import { StatusBadge, formatInr } from "../components/StatusBadge";
-import { useApp } from "../context/AppContext";
+import { formatTaxPeriodsSummary, useApp } from "../context/AppContext";
 
 export const ReconciliationWorkspacePage: React.FC = () => {
-  const { selectedClient, selectedGstin, taxPeriod, financialYear, runs, selectedRun, setSelectedRunId, refreshRuns, user } = useApp();
+  const { selectedClient, selectedGstin, taxPeriod, selectedTaxPeriods, financialYear, runs, selectedRun, setSelectedRunId, refreshRuns, user } = useApp();
   const [runType, setRunType] = useState("FULL");
   const [taxableTol, setTaxableTol] = useState("1.00");
   const [taxTol, setTaxTol] = useState("1.00");
@@ -28,29 +28,61 @@ export const ReconciliationWorkspacePage: React.FC = () => {
     setError(null);
     setSuccess(null);
     try {
-      const created = await apiRequest("/reconciliation/runs", {
-        method: "POST",
-        body: JSON.stringify({
-          client_id: selectedClient.id,
-          gstin_id: selectedGstin.id,
-          tax_period: runType === "GSTR9" ? "ANNUAL" : taxPeriod,
-          financial_year: financialYear,
-          run_type: runType,
-          tolerance_overrides: {
-            taxable_abs_tolerance: taxableTol,
-            tax_abs_tolerance: taxTol,
-            pct_tolerance: pctTol,
-            date_tolerance_days: Number(dateTol),
-          },
-          itc_params: {
-            exempt_turnover: exemptTurnover,
-            total_turnover: totalTurnover,
-          },
-        }),
-      });
-      await refreshRuns();
-      setSelectedRunId(created.id);
-      setSuccess(`Reconciliation Run #${created.run_number} (${created.run_type}) completed.`);
+      if (runType !== "GSTR9" && selectedTaxPeriods.length > 1) {
+        const res = await apiRequest<{ runs: any[]; skipped: Array<{ tax_period: string; reason: string }> }>(
+          "/reconciliation/runs/batch",
+          {
+            method: "POST",
+            body: JSON.stringify({
+              client_id: selectedClient.id,
+              gstin_id: selectedGstin.id,
+              tax_periods: selectedTaxPeriods,
+              financial_year: financialYear,
+              run_type: runType,
+              tolerance_overrides: {
+                taxable_abs_tolerance: taxableTol,
+                tax_abs_tolerance: taxTol,
+                pct_tolerance: pctTol,
+                date_tolerance_days: Number(dateTol),
+              },
+              itc_params: {
+                exempt_turnover: exemptTurnover,
+                total_turnover: totalTurnover,
+              },
+            }),
+          }
+        );
+        await refreshRuns();
+        if (res.runs[0]) setSelectedRunId(res.runs[0].id);
+        const skipNote = res.skipped?.length
+          ? ` (${res.skipped.length} skipped: ${res.skipped.map((s) => s.tax_period).join(", ")})`
+          : "";
+        setSuccess(`Completed ${res.runs.length} reconciliation run(s) across selected months.${skipNote}`);
+      } else {
+        const created = await apiRequest("/reconciliation/runs", {
+          method: "POST",
+          body: JSON.stringify({
+            client_id: selectedClient.id,
+            gstin_id: selectedGstin.id,
+            tax_period: runType === "GSTR9" ? "ANNUAL" : taxPeriod,
+            financial_year: financialYear,
+            run_type: runType,
+            tolerance_overrides: {
+              taxable_abs_tolerance: taxableTol,
+              tax_abs_tolerance: taxTol,
+              pct_tolerance: pctTol,
+              date_tolerance_days: Number(dateTol),
+            },
+            itc_params: {
+              exempt_turnover: exemptTurnover,
+              total_turnover: totalTurnover,
+            },
+          }),
+        });
+        await refreshRuns();
+        setSelectedRunId(created.id);
+        setSuccess(`Reconciliation Run #${created.run_number} (${created.run_type}) completed.`);
+      }
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -132,7 +164,9 @@ export const ReconciliationWorkspacePage: React.FC = () => {
               className="bg-navy-900 hover:bg-navy-800 text-white text-xs font-semibold py-2.5 px-4 rounded-lg flex items-center justify-center gap-2"
             >
               <PlayCircle className="w-4 h-4" />
-              {running ? "Executing Reconciliation..." : `Execute Run (${runType === "GSTR9" ? financialYear : taxPeriod})`}
+              {running
+                ? "Executing Reconciliation..."
+                : `Execute Run (${runType === "GSTR9" ? financialYear : formatTaxPeriodsSummary(selectedTaxPeriods, financialYear)})`}
             </button>
           </div>
         </form>

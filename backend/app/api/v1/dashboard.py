@@ -64,9 +64,15 @@ def get_dashboard_summary(
         upload_q = upload_q.filter(UploadedFile.financial_year == financial_year)
         run_q = run_q.filter(ReconciliationRun.financial_year == financial_year)
     if tax_period:
-        upload_q = upload_q.filter(UploadedFile.tax_period == tax_period)
-        run_q = run_q.filter(ReconciliationRun.tax_period == tax_period)
-        exc_q = exc_q.filter(ExceptionItem.tax_period == tax_period)
+        periods = [p.strip() for p in tax_period.split(",") if p.strip()]
+        if len(periods) == 1:
+            upload_q = upload_q.filter(UploadedFile.tax_period == periods[0])
+            run_q = run_q.filter(ReconciliationRun.tax_period == periods[0])
+            exc_q = exc_q.filter(ExceptionItem.tax_period == periods[0])
+        elif periods:
+            upload_q = upload_q.filter(UploadedFile.tax_period.in_(periods))
+            run_q = run_q.filter(ReconciliationRun.tax_period.in_(periods))
+            exc_q = exc_q.filter(ExceptionItem.tax_period.in_(periods))
 
     runs = run_q.order_by(ReconciliationRun.created_at.desc()).all()
 

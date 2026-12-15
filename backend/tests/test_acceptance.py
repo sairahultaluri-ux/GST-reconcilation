@@ -606,3 +606,96 @@ def test_tally_purchase_register_with_banner_and_multisheet(client):
     assert run.status_code == 200, run.text
     m2b = client.get(f"/api/v1/reconciliation/runs/{run.json()['id']}/gstr2b-vs-pr", headers=hdr).json()
     assert all(x["match_status"] == "EXACT" for x in m2b["items"]), m2b["items"]
+
+
+def test_multi_period_purchase_upload_and_batch_reconciliation(client):
+    my_gstin = gstin("36AAACM7777E1Z")
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Multi Month User",
+            "email": "multimonth@firm.in",
+            "password": "Password@123",
+            "legal_name": "Multi Month Co",
+            "gstin": my_gstin,
+            "default_fy": "2026-27",
+        },
+    )
+    assert reg.status_code == 201
+    hdr = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    cid = client.get("/api/v1/clients", headers=hdr).json()[0]["id"]
+    gid = client.get("/api/v1/clients", headers=hdr).json()[0]["gstins"][0]["id"]
+
+    sup = gstin("27AAACS1111C1Z")
+    pr_multi = build_xlsx(
+        ["Supplier GSTIN", "Supplier Name", "Invoice No", "Invoice Date", "Taxable Value", "IGST", "CGST", "SGST", "Cess"],
+        [
+            [sup, "Sup Apr", "APR-01", datetime(2026, 4, 12), 10000, 1800, 0, 0, 0],
+            [sup, "Sup May", "MAY-01", datetime(2026, 5, 18), 20000, 3600, 0, 0, 0],
+            [sup, "Sup Sep", "SEP-01", datetime(2026, 9, 25), 30000, 5400, 0, 0, 0],
+        ],
+    )
+    up_pr = client.post(
+        "/api/v1/uploads",
+        headers=hdr,
+        data={
+            "client_id": cid,
+            "gstin_id": gid,
+            "return_type": "PURCHASE_REGISTER",
+            "tax_period": "042026",
+            "tax_periods": "042026,052026,062026,072026,082026,092026",
+        },
+        files={"file": ("pr_apr_sep.xlsx", pr_multi, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert up_pr.status_code == 200, up_pr.text
+    created_pr = up_pr.json()
+    assert {f["tax_period"]: f["row_count"] for f in created_pr} == {"042026": 1, "052026": 1, "092026": 1}
+
+    # Multi-month ZIP of GSTR-2B JSONs for Apr and May
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w") as zf:
+        zf.writestr("gstr2b_042026.json", json.dumps({
+            "data": {"gstin": my_gstin, "rtnprd": "042026", "docdata": {"b2b": [{"ctin": sup, "trdnm": "Sup Apr", "inv": [{"inum": "APR-01", "dt": "12-04-2026", "txval": 10000, "igst": 1800, "cgst": 0, "sgst": 0, "cess": 0, "itcavl": "Y"}]}]}}
+        }))
+        zf.writestr("gstr2b_052026.json", json.dumps({
+            "data": {"gstin": my_gstin, "rtnprd": "052026", "docdata": {"b2b": [{"ctin": sup, "trdnm": "Sup May", "inv": [{"inum": "MAY-01", "dt": "18-05-2026", "txval": 20000, "igst": 3600, "cgst": 0, "sgst": 0, "cess": 0, "itcavl": "Y"}]}]}}
+        }))
+
+    up_2b = client.post(
+        "/api/v1/uploads",
+        headers=hdr,
+        data={
+            "client_id": cid,
+            "gstin_id": gid,
+            "return_type": "GSTR2B",
+            "tax_period": "042026",
+            "tax_periods": "042026,052026,062026",
+        },
+        files={"file": ("2b_multi.zip", zbuf.getvalue(), "application/zip")},
+    )
+    assert up_2b.status_code == 200, up_2b.text
+    parsed_2b = [f for f in up_2b.json() if f["file_format"] != "ZIP"]
+    assert {f["tax_period"] for f in parsed_2b} == {"042026", "052026"}
+
+    # Batch reconciliation across Apr & May
+    batch = client.post(
+        "/api/v1/reconciliation/runs/batch",
+        headers=hdr,
+        json={
+            "client_id": cid,
+            "gstin_id": gid,
+            "tax_periods": ["042026", "052026"],
+            "financial_year": "2026-27",
+            "run_type": "GSTR2B_VS_PR",
+        },
+    )
+    assert batch.status_code == 200, batch.text
+    runs = batch.json()["runs"]
+    assert [r["tax_period"] for r in runs] == ["042026", "052026"]
+    for r in runs:
+        m = client.get(f"/api/v1/reconciliation/runs/{r['id']}/gstr2b-vs-pr", headers=hdr).json()
+        assert len(m["items"]) == 1 and m["items"][0]["match_status"] == "EXACT"
+
+    dash = client.get(f"/api/v1/dashboard/summary?client_id={cid}&tax_period=042026,052026", headers=hdr)
+    assert dash.status_code == 200
+    assert dash.json()["runs_count"] == 2 and dash.json()["matched_count"] == 2

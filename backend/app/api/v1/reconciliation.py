@@ -16,7 +16,13 @@ from app.models.reconciliation import (
     ReconciliationRun,
 )
 from app.models.user import User
-from app.schemas import ItcReviewUpdate, ManualMatchRequest, ReconciliationRunOut, RunTriggerRequest
+from app.schemas import (
+    BatchRunTriggerRequest,
+    ItcReviewUpdate,
+    ManualMatchRequest,
+    ReconciliationRunOut,
+    RunTriggerRequest,
+)
 from app.services.audit_service import log_audit
 from app.services.recon_orchestrator import compare_runs, execute_reconciliation_run
 
@@ -54,6 +60,52 @@ def trigger_run(
     return run
 
 
+@router.post("/runs/batch")
+def trigger_batch_runs(
+    body: BatchRunTriggerRequest,
+    current_user: User = Depends(require_roles("admin", "preparer")),
+    db: Session = Depends(get_db),
+):
+    gstin_obj = assert_gstin_access(db, current_user, body.gstin_id, require_edit=True)
+    if gstin_obj.client_id != body.client_id:
+        raise HTTPException(status_code=400, detail="GSTIN does not belong to client")
+
+    tol_dict = body.tolerance_overrides.model_dump(exclude_none=True) if body.tolerance_overrides else None
+    periods = ["ANNUAL"] if body.run_type == "GSTR9" else list(dict.fromkeys(p.strip() for p in body.tax_periods if p.strip()))
+    if not periods:
+        raise HTTPException(status_code=400, detail="At least one tax period is required")
+
+    created_runs: list[ReconciliationRun] = []
+    skipped: list[dict] = []
+    for p in periods:
+        try:
+            run = execute_reconciliation_run(
+                db,
+                client_id=body.client_id,
+                gstin_id=body.gstin_id,
+                tax_period=p,
+                financial_year=body.financial_year,
+                run_type=body.run_type,
+                user_id=current_user.id,
+                tolerance_overrides=tol_dict,
+                itc_params=body.itc_params,
+            )
+            created_runs.append(run)
+        except ValueError as exc:
+            skipped.append({"tax_period": p, "reason": str(exc)})
+
+    if not created_runs and skipped:
+        raise HTTPException(status_code=400, detail=skipped[0]["reason"])
+
+    db.commit()
+    for r in created_runs:
+        db.refresh(r)
+    return {
+        "runs": [ReconciliationRunOut.model_validate(r) for r in created_runs],
+        "skipped": skipped,
+    }
+
+
 @router.get("/runs", response_model=list[ReconciliationRunOut])
 def list_runs(
     client_id: int,
@@ -68,7 +120,11 @@ def list_runs(
     if gstin_id:
         q = q.filter(ReconciliationRun.gstin_id == gstin_id)
     if tax_period:
-        q = q.filter(ReconciliationRun.tax_period == tax_period)
+        periods = [p.strip() for p in tax_period.split(",") if p.strip()]
+        if len(periods) == 1:
+            q = q.filter(ReconciliationRun.tax_period == periods[0])
+        elif periods:
+            q = q.filter(ReconciliationRun.tax_period.in_(periods))
     if financial_year:
         q = q.filter(ReconciliationRun.financial_year == financial_year)
     return q.order_by(ReconciliationRun.created_at.desc(), ReconciliationRun.id.desc()).all()

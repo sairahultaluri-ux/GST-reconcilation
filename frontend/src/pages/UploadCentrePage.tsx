@@ -2,11 +2,11 @@ import React, { useEffect, useState } from "react";
 import { Download, FileCheck, UploadCloud } from "lucide-react";
 import { apiRequest, downloadAuthorizedFile } from "../api/client";
 import { StatusBadge } from "../components/StatusBadge";
-import { useApp } from "../context/AppContext";
+import { formatTaxPeriodsSummary, useApp } from "../context/AppContext";
 import type { UploadedFile } from "../types";
 
 export const UploadCentrePage: React.FC = () => {
-  const { selectedClient, selectedGstin, taxPeriod, user } = useApp();
+  const { selectedClient, selectedGstin, financialYear, taxPeriod, selectedTaxPeriods, user } = useApp();
   const [returnType, setReturnType] = useState("GSTR1");
   const [file, setFile] = useState<File | null>(null);
   const [uploads, setUploads] = useState<UploadedFile[]>([]);
@@ -44,11 +44,16 @@ export const UploadCentrePage: React.FC = () => {
       fd.append("gstin_id", String(selectedGstin.id));
       fd.append("return_type", returnType);
       fd.append("tax_period", taxPeriod);
+      if (selectedTaxPeriods.length > 0) {
+        fd.append("tax_periods", selectedTaxPeriods.join(","));
+      }
       if (profileId) fd.append("mapping_profile_id", profileId);
       fd.append("file", file);
 
       const res = await apiRequest<UploadedFile[]>("/uploads", { method: "POST", body: fd });
-      const summary = res.map((r) => `${r.original_filename}: ${r.status} (${r.row_count} rows)`).join(" | ");
+      const summary = res
+        .map((r) => `${r.original_filename} (${r.tax_period}): ${r.status} (${r.row_count} rows)`)
+        .join(" | ");
       setMessage(summary);
       setFile(null);
       await loadUploads();
@@ -121,9 +126,18 @@ export const UploadCentrePage: React.FC = () => {
               className="bg-navy-900 hover:bg-navy-800 disabled:opacity-50 text-white text-xs font-semibold px-4 py-2.5 rounded-lg flex items-center justify-center gap-2"
             >
               <UploadCloud className="w-4 h-4" />
-              {uploading ? "Validating & Parsing..." : `Upload for ${taxPeriod}`}
+              {uploading
+                ? "Validating & Parsing..."
+                : `Upload (${formatTaxPeriodsSummary(selectedTaxPeriods, financialYear)})`}
             </button>
           </div>
+
+          {selectedTaxPeriods.length > 1 && (
+            <div className="p-2.5 rounded-lg bg-blue-50 border border-blue-200 text-[11px] text-blue-900">
+              <strong>Multi-month mode ({selectedTaxPeriods.length} months):</strong> Consolidated Purchase Register files will be split automatically across{" "}
+              <span className="font-mono">{selectedTaxPeriods.join(", ")}</span> by invoice date, and portal JSON/ZIP returns will route to matching selected months.
+            </div>
+          )}
 
           {message && <div className="p-2.5 rounded bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">{message}</div>}
           {error && <div className="p-2.5 rounded bg-red-50 border border-red-200 text-xs text-red-700">{error}</div>}

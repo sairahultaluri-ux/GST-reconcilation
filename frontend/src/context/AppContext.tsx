@@ -2,6 +2,62 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import { apiRequest, clearStoredTokens, getStoredToken, setStoredTokens } from "../api/client";
 import type { Client, ClientGstin, ReconciliationRun, User } from "../types";
 
+export interface TaxPeriodOption {
+  value: string;
+  label: string;
+  shortLabel: string;
+}
+
+const FY_MONTHS: Array<{ month: string; short: string }> = [
+  { month: "04", short: "Apr" },
+  { month: "05", short: "May" },
+  { month: "06", short: "Jun" },
+  { month: "07", short: "Jul" },
+  { month: "08", short: "Aug" },
+  { month: "09", short: "Sep" },
+  { month: "10", short: "Oct" },
+  { month: "11", short: "Nov" },
+  { month: "12", short: "Dec" },
+  { month: "01", short: "Jan" },
+  { month: "02", short: "Feb" },
+  { month: "03", short: "Mar" },
+];
+
+export function getTaxPeriodOptions(fy: string): TaxPeriodOption[] {
+  const m = /^(\d{4})-(\d{2})$/.exec((fy || "2025-26").trim());
+  const startYear = m ? Number(m[1]) : 2025;
+  return FY_MONTHS.map(({ month, short }) => {
+    const yr = Number(month) >= 4 ? startYear : startYear + 1;
+    const val = `${month}${yr}`;
+    return {
+      value: val,
+      label: `${short} ${yr} (${val})`,
+      shortLabel: `${short} ${yr}`,
+    };
+  });
+}
+
+export function formatTaxPeriodsSummary(periods: string[], fy: string): string {
+  const opts = getTaxPeriodOptions(fy);
+  const byVal = new Map(opts.map((o, idx) => [o.value, { ...o, idx }]));
+  const ordered = periods.filter((p) => byVal.has(p));
+  if (ordered.length === 0) return opts[0]?.label || periods[0] || "";
+  if (ordered.length === 1) {
+    return byVal.get(ordered[0])?.label || ordered[0];
+  }
+  const indices = ordered.map((p) => byVal.get(p)!.idx).sort((a, b) => a - b);
+  const isContiguous = indices.every((v, i) => i === 0 || v === indices[i - 1] + 1);
+  if (isContiguous) {
+    const first = opts[indices[0]];
+    const last = opts[indices[indices.length - 1]];
+    return `${first.shortLabel} – ${last.shortLabel} (${indices.length} mos)`;
+  }
+  if (ordered.length <= 3) {
+    return ordered.map((p) => byVal.get(p)?.shortLabel.split(" ")[0] || p).join(", ");
+  }
+  return `${ordered.length} months selected`;
+}
+
 export interface RegisterPayload {
   full_name: string;
   email: string;
@@ -19,12 +75,15 @@ interface AppContextValue {
   selectedGstin: ClientGstin | null;
   financialYear: string;
   taxPeriod: string;
+  selectedTaxPeriods: string[];
   runs: ReconciliationRun[];
   selectedRun: ReconciliationRun | null;
   setSelectedClientId: (id: number | null) => void;
   setSelectedGstinId: (id: number | null) => void;
   setFinancialYear: (fy: string) => void;
   setTaxPeriod: (tp: string) => void;
+  setSelectedTaxPeriods: (periods: string[]) => void;
+  toggleTaxPeriod: (tp: string) => void;
   setSelectedRunId: (id: number | null) => void;
   login: (email: string, password: string) => Promise<void>;
   register: (payload: RegisterPayload) => Promise<void>;
@@ -42,8 +101,67 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [clients, setClients] = useState<Client[]>([]);
   const [selectedClientId, setSelectedClientId] = useState<number | null>(null);
   const [selectedGstinId, setSelectedGstinId] = useState<number | null>(null);
-  const [financialYear, setFinancialYear] = useState<string>("2025-26");
-  const [taxPeriod, setTaxPeriod] = useState<string>("042025");
+  const [financialYear, setFinancialYearState] = useState<string>("2025-26");
+  const [selectedTaxPeriods, setSelectedTaxPeriodsState] = useState<string[]>(["042025"]);
+  const taxPeriod = selectedTaxPeriods[0] || "042025";
+
+  const sortToFyOrder = useCallback((periods: string[], fy: string): string[] => {
+    const opts = getTaxPeriodOptions(fy);
+    const order = new Map(opts.map((o, idx) => [o.value, idx]));
+    const unique = Array.from(new Set(periods)).filter((p) => order.has(p));
+    unique.sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0));
+    return unique.length > 0 ? unique : [opts[0].value];
+  }, []);
+
+  const setFinancialYear = useCallback(
+    (newFy: string) => {
+      setFinancialYearState(newFy);
+      const newOpts = getTaxPeriodOptions(newFy);
+      const validSet = new Set(newOpts.map((o) => o.value));
+      setSelectedTaxPeriodsState((prev) => {
+        if (prev.length > 0 && prev.every((p) => validSet.has(p))) return prev;
+        const m = /^(\d{4})-(\d{2})$/.exec(newFy.trim());
+        const startYear = m ? Number(m[1]) : 2025;
+        const remapped = prev.map((p) => {
+          const mo = p.slice(0, 2);
+          const yr = Number(mo) >= 4 ? startYear : startYear + 1;
+          return `${mo}${yr}`;
+        });
+        return sortToFyOrder(remapped, newFy);
+      });
+    },
+    [sortToFyOrder]
+  );
+
+  const setSelectedTaxPeriods = useCallback(
+    (periods: string[]) => {
+      setSelectedTaxPeriodsState(sortToFyOrder(periods, financialYear));
+    },
+    [financialYear, sortToFyOrder]
+  );
+
+  const setTaxPeriod = useCallback(
+    (tp: string) => {
+      setSelectedTaxPeriodsState(sortToFyOrder([tp], financialYear));
+    },
+    [financialYear, sortToFyOrder]
+  );
+
+  const toggleTaxPeriod = useCallback(
+    (tp: string) => {
+      setSelectedTaxPeriodsState((prev) => {
+        if (prev.includes(tp)) {
+          if (prev.length <= 1) return prev;
+          return sortToFyOrder(
+            prev.filter((p) => p !== tp),
+            financialYear
+          );
+        }
+        return sortToFyOrder([...prev, tp], financialYear);
+      });
+    },
+    [financialYear, sortToFyOrder]
+  );
   const [runs, setRuns] = useState<ReconciliationRun[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<number | null>(null);
 
@@ -180,12 +298,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         selectedGstin,
         financialYear,
         taxPeriod,
+        selectedTaxPeriods,
         runs,
         selectedRun,
         setSelectedClientId,
         setSelectedGstinId,
         setFinancialYear,
         setTaxPeriod,
+        setSelectedTaxPeriods,
+        toggleTaxPeriod,
         setSelectedRunId,
         login,
         register,

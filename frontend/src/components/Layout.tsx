@@ -1,10 +1,13 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import {
   AlertTriangle,
   BarChart3,
   Building2,
   Calculator,
+  Calendar,
+  Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   FileCheck2,
@@ -20,7 +23,7 @@ import {
   UploadCloud,
   Users,
 } from "lucide-react";
-import { useApp } from "../context/AppContext";
+import { formatTaxPeriodsSummary, getTaxPeriodOptions, useApp } from "../context/AppContext";
 
 const NAV_ITEMS = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -39,23 +42,10 @@ const NAV_ITEMS = [
   { to: "/settings", label: "Settings", icon: Settings },
 ];
 
-const TAX_PERIOD_OPTIONS = [
-  { value: "042025", label: "Apr 2025 (042025)" },
-  { value: "052025", label: "May 2025 (052025)" },
-  { value: "062025", label: "Jun 2025 (062025)" },
-  { value: "072025", label: "Jul 2025 (072025)" },
-  { value: "082025", label: "Aug 2025 (082025)" },
-  { value: "092025", label: "Sep 2025 (092025)" },
-  { value: "102025", label: "Oct 2025 (102025)" },
-  { value: "112025", label: "Nov 2025 (112025)" },
-  { value: "122025", label: "Dec 2025 (122025)" },
-  { value: "012026", label: "Jan 2026 (012026)" },
-  { value: "022026", label: "Feb 2026 (022026)" },
-  { value: "032026", label: "Mar 2026 (032026)" },
-];
-
 export const Layout: React.FC = () => {
   const [collapsed, setCollapsed] = useState(false);
+  const [periodMenuOpen, setPeriodMenuOpen] = useState(false);
+  const periodMenuRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
   const {
     user,
@@ -63,13 +53,33 @@ export const Layout: React.FC = () => {
     selectedClient,
     selectedGstin,
     financialYear,
-    taxPeriod,
+    selectedTaxPeriods,
     setSelectedClientId,
     setSelectedGstinId,
     setFinancialYear,
     setTaxPeriod,
+    setSelectedTaxPeriods,
+    toggleTaxPeriod,
     logout,
   } = useApp();
+
+  const periodOptions = getTaxPeriodOptions(financialYear);
+  const periodSummary = formatTaxPeriodsSummary(selectedTaxPeriods, financialYear);
+
+  useEffect(() => {
+    if (!periodMenuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (periodMenuRef.current && !periodMenuRef.current.contains(e.target as Node)) {
+        setPeriodMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, [periodMenuOpen]);
+
+  const applySlice = (startIdx: number, endIdx: number) => {
+    setSelectedTaxPeriods(periodOptions.slice(startIdx, endIdx).map((o) => o.value));
+  };
 
   const handleLogout = async () => {
     await logout();
@@ -196,20 +206,99 @@ export const Layout: React.FC = () => {
               </select>
             </div>
 
-            <div>
-              <label className="block text-[10px] font-semibold uppercase text-slate-500">Tax Period</label>
-              <select
+            <div className="relative" ref={periodMenuRef}>
+              <label className="block text-[10px] font-semibold uppercase text-slate-500">Tax Period(s)</label>
+              <button
+                type="button"
                 aria-label="Tax Period"
-                value={taxPeriod}
-                onChange={(e) => setTaxPeriod(e.target.value)}
-                className="text-xs border border-slate-300 rounded px-2.5 py-1.5 bg-white"
+                onClick={() => setPeriodMenuOpen((o) => !o)}
+                className="text-xs border border-slate-300 rounded px-2.5 py-1.5 bg-white hover:bg-slate-50 flex items-center justify-between gap-2 min-w-[205px] font-medium text-slate-800"
               >
-                {TAX_PERIOD_OPTIONS.map((p) => (
-                  <option key={p.value} value={p.value}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
+                <span className="flex items-center gap-1.5 truncate">
+                  <Calendar className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                  <span className="truncate">{periodSummary}</span>
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              </button>
+
+              {periodMenuOpen && (
+                <div className="absolute left-0 mt-1 w-72 bg-white border border-slate-200 rounded-xl shadow-lg z-50 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold uppercase text-slate-500">
+                      Select 1 or More Months ({financialYear})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPeriodMenuOpen(false)}
+                      className="text-[11px] text-blue-700 font-semibold hover:underline"
+                    >
+                      Done
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1">
+                    {[
+                      { label: "Q1 (Apr–Jun)", s: 0, e: 3 },
+                      { label: "Q2 (Jul–Sep)", s: 3, e: 6 },
+                      { label: "Apr–Sep (H1)", s: 0, e: 6 },
+                      { label: "Q3 (Oct–Dec)", s: 6, e: 9 },
+                      { label: "Q4 (Jan–Mar)", s: 9, e: 12 },
+                      { label: "All 12 Mos", s: 0, e: 12 },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => applySlice(preset.s, preset.e)}
+                        className="px-2 py-1 text-[11px] font-medium rounded border border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-300 text-slate-700"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 border border-slate-100 rounded-lg">
+                    {periodOptions.map((opt) => {
+                      const checked = selectedTaxPeriods.includes(opt.value);
+                      return (
+                        <div
+                          key={opt.value}
+                          className={`flex items-center justify-between px-2.5 py-1.5 text-xs ${
+                            checked ? "bg-blue-50/60" : "hover:bg-slate-50"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => toggleTaxPeriod(opt.value)}
+                            className="flex items-center gap-2 flex-1 text-left"
+                          >
+                            <span
+                              className={`w-4 h-4 rounded border flex items-center justify-center ${
+                                checked
+                                  ? "bg-blue-600 border-blue-600 text-white"
+                                  : "border-slate-300 bg-white"
+                              }`}
+                            >
+                              {checked && <Check className="w-3 h-3" />}
+                            </span>
+                            <span className="font-medium text-slate-800">{opt.label}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTaxPeriod(opt.value);
+                              setPeriodMenuOpen(false);
+                            }}
+                            className="text-[10px] text-slate-400 hover:text-blue-700 font-semibold px-1.5 py-0.5 rounded hover:bg-blue-50"
+                            title={`Select only ${opt.shortLabel}`}
+                          >
+                            Only
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 

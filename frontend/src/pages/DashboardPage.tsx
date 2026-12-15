@@ -3,10 +3,10 @@ import { Link } from "react-router-dom";
 import { AlertTriangle, CheckCircle2, FileSpreadsheet, PlayCircle, Sparkles, UploadCloud } from "lucide-react";
 import { apiRequest } from "../api/client";
 import { StatusBadge, formatInr } from "../components/StatusBadge";
-import { useApp } from "../context/AppContext";
+import { formatTaxPeriodsSummary, useApp } from "../context/AppContext";
 
 export const DashboardPage: React.FC = () => {
-  const { user, selectedClient, selectedGstin, financialYear, taxPeriod, activateDemoMode } = useApp();
+  const { user, selectedClient, selectedGstin, financialYear, selectedTaxPeriods, activateDemoMode } = useApp();
   const [scopeFilter, setScopeFilter] = useState<"selected" | "all">("selected");
   const [periodFilter, setPeriodFilter] = useState<"selected" | "all">("all");
   const [summary, setSummary] = useState<any>(null);
@@ -24,7 +24,9 @@ export const DashboardPage: React.FC = () => {
         if (selectedGstin) params.set("gstin_id", String(selectedGstin.id));
       }
       if (financialYear) params.set("financial_year", financialYear);
-      if (periodFilter === "selected" && taxPeriod) params.set("tax_period", taxPeriod);
+      if (periodFilter === "selected" && selectedTaxPeriods.length > 0) {
+        params.set("tax_period", selectedTaxPeriods.join(","));
+      }
       const data = await apiRequest(`/dashboard/summary?${params.toString()}`);
       setSummary(data);
     } catch (e: any) {
@@ -34,9 +36,10 @@ export const DashboardPage: React.FC = () => {
     }
   };
 
+  const periodKey = selectedTaxPeriods.join(",");
   useEffect(() => {
     fetchSummary();
-  }, [selectedClient?.id, selectedGstin?.id, financialYear, taxPeriod, scopeFilter, periodFilter]);
+  }, [selectedClient?.id, selectedGstin?.id, financialYear, periodKey, scopeFilter, periodFilter]);
 
   const handleDemoSeed = async () => {
     setSeeding(true);
@@ -75,7 +78,7 @@ export const DashboardPage: React.FC = () => {
             className="text-xs border border-slate-300 rounded-md px-2.5 py-1.5 bg-white"
           >
             <option value="all">All Periods in FY {financialYear}</option>
-            <option value="selected">Only Period {taxPeriod}</option>
+            <option value="selected">Selected: {formatTaxPeriodsSummary(selectedTaxPeriods, financialYear)}</option>
           </select>
           {user?.role === "admin" && (
             <button
