@@ -367,3 +367,76 @@ def test_full_acceptance_suite(client):
     dash = client.get(f"/api/v1/dashboard/summary?client_id={c_a['id']}", headers=prep_hdr)
     assert dash.status_code == 200
     assert dash.json()["gstins_count"] == 2
+
+
+def test_self_registration_and_isolation(client):
+    my_gstin = gstin("37AAACS9999B1Z")
+
+    # Invalid GSTIN checksum rejected cleanly
+    bad_reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Bad Checksum",
+            "email": "bad@firm.in",
+            "password": "Password@123",
+            "gstin": "37AAACS9999B1Z0",
+        },
+    )
+    assert bad_reg.status_code == 400
+
+    # Valid registration with business name + GSTIN
+    reg1 = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Kiran Rao",
+            "email": "kiran@firm.in",
+            "password": "Password@123",
+            "legal_name": "Kiran Agro Exports Pvt Ltd",
+            "gstin": my_gstin,
+            "default_fy": "2026-27",
+        },
+    )
+    assert reg1.status_code == 201, reg1.text
+    body1 = reg1.json()
+    assert body1["user"]["role"] == "preparer"
+    hdr1 = {"Authorization": f"Bearer {body1['access_token']}"}
+
+    # Registered user gets their own isolated client + GSTIN
+    clients1 = client.get("/api/v1/clients", headers=hdr1).json()
+    assert len(clients1) == 1
+    assert clients1[0]["legal_name"] == "Kiran Agro Exports Pvt Ltd"
+    assert clients1[0]["pan"] == "AAACS9999B"
+    assert clients1[0]["gstins"][0]["gstin"] == my_gstin
+
+    # Duplicate email and duplicate GSTIN rejected
+    dup_email = client.post(
+        "/api/v1/auth/register",
+        json={"full_name": "Dup", "email": "kiran@firm.in", "password": "Password@123"},
+    )
+    assert dup_email.status_code == 400
+
+    dup_gstin = client.post(
+        "/api/v1/auth/register",
+        json={"full_name": "Dup G", "email": "other@firm.in", "password": "Password@123", "gstin": my_gstin},
+    )
+    assert dup_gstin.status_code == 400
+
+    # Second registered user is strictly isolated from User 1 & admin routes
+    reg2 = client.post(
+        "/api/v1/auth/register",
+        json={"full_name": "Anita Das", "email": "anita@firm.in", "password": "Password@123"},
+    )
+    assert reg2.status_code == 201
+    hdr2 = {"Authorization": f"Bearer {reg2.json()['access_token']}"}
+    assert client.get("/api/v1/clients", headers=hdr2).json() == []
+    assert client.get(f"/api/v1/clients/{clients1[0]['id']}", headers=hdr2).status_code == 403
+    assert client.post(
+        "/api/v1/users",
+        headers=hdr2,
+        json={"email": "x@firm.in", "full_name": "X", "password": "Password@123", "role": "admin"},
+    ).status_code == 403
+
+    # Sign in with newly registered account
+    login_res = client.post("/api/v1/auth/login", json={"email": "kiran@firm.in", "password": "Password@123"})
+    assert login_res.status_code == 200
+    assert login_res.json()["user"]["email"] == "kiran@firm.in"

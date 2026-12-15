@@ -2,6 +2,15 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import { apiRequest, clearStoredTokens, getStoredToken, setStoredTokens } from "../api/client";
 import type { Client, ClientGstin, ReconciliationRun, User } from "../types";
 
+export interface RegisterPayload {
+  full_name: string;
+  email: string;
+  password: string;
+  legal_name?: string;
+  gstin?: string;
+  default_fy?: string;
+}
+
 interface AppContextValue {
   user: User | null;
   loadingAuth: boolean;
@@ -18,6 +27,7 @@ interface AppContextValue {
   setTaxPeriod: (tp: string) => void;
   setSelectedRunId: (id: number | null) => void;
   login: (email: string, password: string) => Promise<void>;
+  register: (payload: RegisterPayload) => Promise<void>;
   logout: () => Promise<void>;
   refreshClients: () => Promise<Client[]>;
   refreshRuns: () => Promise<ReconciliationRun[]>;
@@ -123,6 +133,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     await refreshClients();
   };
 
+  const register = async (payload: RegisterPayload) => {
+    const res = await apiRequest<{ access_token: string; refresh_token: string; user: User }>("/auth/register", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    setStoredTokens(res.access_token, res.refresh_token);
+    setUser(res.user);
+    await refreshClients();
+  };
+
   const logout = async () => {
     try {
       await apiRequest("/auth/logout", { method: "POST" });
@@ -168,6 +188,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setTaxPeriod,
         setSelectedRunId,
         login,
+        register,
         logout,
         refreshClients,
         refreshRuns,

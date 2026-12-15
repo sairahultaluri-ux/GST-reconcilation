@@ -15,6 +15,15 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class RegisterRequest(BaseModel):
+    full_name: str = Field(min_length=2, max_length=255)
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=128)
+    legal_name: Optional[str] = Field(default=None, max_length=255)
+    gstin: Optional[str] = Field(default=None, max_length=15)
+    default_fy: str = Field(default="2025-26", max_length=16)
+
+
 class TokenResponse(BaseModel):
     access_token: str
     refresh_token: str

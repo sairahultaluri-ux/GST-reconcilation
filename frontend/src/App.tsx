@@ -35,6 +35,7 @@ export const App: React.FC = () => {
       <BrowserRouter>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
+          <Route path="/register" element={<LoginPage initialMode="register" />} />
           <Route
             path="/"
             element={
