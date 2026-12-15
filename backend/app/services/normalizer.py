@@ -47,6 +47,10 @@ def parse_date(value: Any) -> Optional[date]:
     """Parse common Indian GST & Excel date formats into Python date."""
     if value is None or value == "":
         return None
+    if isinstance(value, float) and value != value:
+        return None
+    if str(value).strip().lower() in ("nat", "nan", "none", "null"):
+        return None
     if isinstance(value, datetime):
         return value.date()
     if isinstance(value, date):

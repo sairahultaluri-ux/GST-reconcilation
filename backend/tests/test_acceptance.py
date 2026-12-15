@@ -1,6 +1,7 @@
 import io
 import json
 import zipfile
+from datetime import date, datetime
 from decimal import Decimal
 
 import openpyxl
@@ -440,3 +441,47 @@ def test_self_registration_and_isolation(client):
     login_res = client.post("/api/v1/auth/login", json={"email": "kiran@firm.in", "password": "Password@123"})
     assert login_res.status_code == 200
     assert login_res.json()["user"]["email"] == "kiran@firm.in"
+
+
+def test_purchase_register_excel_native_dates_json_safe(client, db_session):
+    from app.models.uploads import RawFilePayload
+
+    my_gstin = gstin("27AAACP8888C1Z")
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Excel Tester",
+            "email": "excel_dates@firm.in",
+            "password": "Password@123",
+            "legal_name": "Excel Dates Co",
+            "gstin": my_gstin,
+            "default_fy": "2025-26",
+        },
+    )
+    assert reg.status_code == 201
+    hdr = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    cid = client.get("/api/v1/clients", headers=hdr).json()[0]["id"]
+    gid = client.get("/api/v1/clients", headers=hdr).json()[0]["gstins"][0]["id"]
+
+    xlsx_bytes = build_xlsx(
+        ["Supplier GSTIN", "Supplier Name", "Invoice No", "Invoice Date", "Voucher No", "Taxable Value", "IGST", "CGST", "SGST", "Cess"],
+        [
+            [gstin("27AAACS1111C1Z"), "Vendor X", "PR/001", datetime(2025, 4, 15, 10, 30), None, Decimal("10000.50"), 0, 900, 900, None],
+            [gstin("29BBBCB2222D1Z"), None, "PR/002", date(2025, 4, 20), "VCH-2", 5000, 900, 0, 0, 0],
+        ],
+    )
+    up = client.post(
+        "/api/v1/uploads",
+        headers=hdr,
+        data={"client_id": cid, "gstin_id": gid, "return_type": "PURCHASE_REGISTER", "tax_period": "042025"},
+        files={"file": ("pr_dates.xlsx", xlsx_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert up.status_code == 200, up.text
+    assert up.json()[0]["status"] == "PARSED"
+    assert up.json()[0]["row_count"] == 2
+
+    raw = db_session.query(RawFilePayload).filter(RawFilePayload.uploaded_file_id == up.json()[0]["id"]).first()
+    assert raw is not None
+    # Verify PostgreSQL/psycopg strict JSON serialization succeeds without TypeError or NaN
+    dumped = json.dumps(raw.raw_json, allow_nan=False)
+    assert "2025-04-15T10:30:00" in dumped

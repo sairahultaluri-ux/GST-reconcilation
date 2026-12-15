@@ -1,6 +1,8 @@
 import io
 import json
+import math
 import zipfile
+from datetime import date, datetime, time as dt_time
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -33,6 +35,57 @@ from app.services.rule_engine import DEFAULT_PR_COLUMN_MAP
 
 def _clean_col(col: Any) -> str:
     return str(col).strip().lower().replace(" ", "_").replace("-", "_").replace(".", "")
+
+
+def _clean_cell_str(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
+        return None
+    try:
+        if pd.isna(value):
+            return None
+    except Exception:
+        pass
+    s = str(value).strip()
+    return None if not s or s.lower() in ("nan", "none", "nat", "null") else s
+
+
+def _json_safe_value(val: Any) -> Any:
+    if val is None:
+        return None
+    if isinstance(val, (datetime, date, dt_time)):
+        try:
+            if pd.isna(val):
+                return None
+        except Exception:
+            pass
+        return val.isoformat()
+    if isinstance(val, Decimal):
+        return str(val)
+    if isinstance(val, float):
+        return None if (math.isnan(val) or math.isinf(val)) else val
+    try:
+        if pd.isna(val):
+            return None
+    except Exception:
+        pass
+    if hasattr(val, "item"):
+        return _json_safe_value(val.item())
+    if isinstance(val, dict):
+        return {str(k): _json_safe_value(v) for k, v in val.items()}
+    if isinstance(val, (list, tuple)):
+        return [_json_safe_value(v) for v in val]
+    return val
+
+
+def _raw_df_payload(df: pd.DataFrame, max_rows: int = 500) -> dict:
+    cols = [str(c) for c in df.columns]
+    raw_rows = df.head(max_rows).to_dict(orient="records")
+    return {
+        "columns": cols,
+        "rows": [{str(k): _json_safe_value(v) for k, v in row.items()} for row in raw_rows],
+    }
 
 
 def _resolve_columns(df: pd.DataFrame, col_map: Dict[str, List[str]]) -> Dict[str, str]:
@@ -683,7 +736,7 @@ def _parse_purchase_tabular(
                 uploaded_file_id=upload.id,
                 client_id=upload.client_id,
                 sheet_or_section=f"PR_{sheet_name}",
-                raw_json={"columns": list(df.columns), "rows": df.head(500).to_dict(orient="records")},
+                raw_json=_raw_df_payload(df, max_rows=500),
             )
         )
         resolved = _resolve_columns(df, col_map)
@@ -747,11 +800,11 @@ def _parse_purchase_tabular(
                     gstin_id=upload.gstin_id,
                     tax_period=upload.tax_period,
                     supplier_gstin=sgstin,
-                    supplier_name=str(row.get(resolved["supplier_name"], "")).strip() or None if "supplier_name" in resolved else None,
+                    supplier_name=_clean_cell_str(row.get(resolved["supplier_name"])) if "supplier_name" in resolved else None,
                     invoice_number=inv_no,
                     invoice_number_norm=inv_norm,
                     invoice_date=parse_date(row.get(resolved["invoice_date"])) if "invoice_date" in resolved else None,
-                    voucher_no=str(row.get(resolved["voucher_no"], "")).strip() or None if "voucher_no" in resolved else None,
+                    voucher_no=_clean_cell_str(row.get(resolved["voucher_no"])) if "voucher_no" in resolved else None,
                     doc_type=doc_type,
                     supply_category=normalize_supply_category(row.get(resolved["supply_category"])) if "supply_category" in resolved else "INPUT",
                     itc_eligibility_books=elig_raw,
@@ -792,7 +845,7 @@ def _parse_gstr3b_tabular(
                 uploaded_file_id=upload.id,
                 client_id=upload.client_id,
                 sheet_or_section=f"GSTR3B_{sheet_name}",
-                raw_json={"columns": list(df.columns), "rows": df.head(200).to_dict(orient="records")},
+                raw_json=_raw_df_payload(df, max_rows=200),
             )
         )
         col_map = {
@@ -871,7 +924,7 @@ def _parse_gstr1_or_2b_tabular(
                 uploaded_file_id=upload.id,
                 client_id=upload.client_id,
                 sheet_or_section=f"{return_type}_{sheet_name}",
-                raw_json={"columns": list(df.columns), "rows": df.head(500).to_dict(orient="records")},
+                raw_json=_raw_df_payload(df, max_rows=500),
             )
         )
         resolved = _resolve_columns(df, col_map)
